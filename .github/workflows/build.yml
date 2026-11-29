@@ -1,0 +1,60 @@
+name: Build OpenBLOX DS
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build-ds:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v4
+
+      - name: Unpack source.zip
+        run: |
+          mkdir work
+          unzip -q source.zip -d work
+          MK=$(dirname "$(find work -type f -name makefile_ds -not -path '*__MACOSX*' | head -1)")
+          echo "Found makefile in $MK"
+          echo "MK=$MK" >> "$GITHUB_ENV"
+
+      - name: Build inside devkitARM container
+        run: |
+          docker run --rm \
+            -v "$PWD:/project" \
+            -w "/project/$MK" \
+            devkitpro/devkitarm \
+            make -f makefile_ds
+
+      - name: Embed the data folder into the .nds
+        run: |
+          docker run --rm \
+            -v "$PWD:/project" \
+            -w "/project/$MK" \
+            devkitpro/devkitarm \
+            sh -c '
+              set -e
+              mkdir -p pack
+              cp build_ds/main.nds pack/in.nds
+              cd pack
+              ndstool -x in.nds -9 a9.bin -7 a7.bin -y9 y9.bin -y7 y7.bin -t banner.bin -h header.bin
+              ndstool -c ../OpenBLOX_single.nds -9 a9.bin -7 a7.bin -y9 y9.bin -y7 y7.bin -t banner.bin -h header.bin -d ../nitrofs
+              cd ..
+              ls -l build_ds/main.nds OpenBLOX_single.nds
+              ndstool -l OpenBLOX_single.nds | head -20
+            '
+
+      - name: Upload OpenBLOX_single.nds
+        uses: actions/upload-artifact@v4
+        with:
+          name: OpenBLOX-single-file
+          path: ${{ env.MK }}/OpenBLOX_single.nds
+
+      - name: Publish as a Release (plain .nds download, no zip)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "build-${{ github.run_number }}"             "$MK/OpenBLOX_single.nds"             --target "${{ github.sha }}"             --title "OpenBLOX single file #${{ github.run_number }}"             --notes "Tap OpenBLOX_single.nds under Assets to download."
